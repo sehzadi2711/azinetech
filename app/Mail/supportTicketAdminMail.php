@@ -1,0 +1,30 @@
+<?php
+
+namespace App\Mail;
+
+use Illuminate\Bus\Queueable;
+use Illuminate\Mail\Mailable;
+use Illuminate\Mail\Mailables\Content;
+use Illuminate\Queue\SerializesModels;
+
+class supportTicketAdminMail extends Mailable
+{
+    use Queueable, SerializesModels;
+
+    public $ticket;
+
+    public function __construct($ticket)
+    {
+        $this->ticket = $ticket;
+    }
+   
+    public function content()
+    {
+        return new Content(
+            view: 'email.support_ticket_admin',
+            with: [
+                'ticket' => $this->ticket,
+            ],
+        );
+    }
+}

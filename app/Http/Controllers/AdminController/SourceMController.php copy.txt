@@ -1,0 +1,213 @@
+<?php
+
+namespace App\Http\Controllers\AdminController;
+
+use App\Http\Controllers\Controller;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Session;
+use Illuminate\Support\Facades\Validator;
+use Carbon\Carbon;
+use Illuminate\Support\Facades\Redirect;
+
+class SourceMController extends Controller
+{
+    public function index()
+    {
+        // Get the source master data and other necessary information
+        $srcMaster = $this->getSourceMasterData();
+        $country = $this->getActiveCountries();
+
+        $service = $this->uniqueFieldFromData($srcMaster, 'service');
+        $supplier = $this->uniqueFieldFromData($srcMaster, 'supplier');
+
+        return view('admin.source.source_master', compact('srcMaster', 'country', 'service', 'supplier'));
+    }
+
+    public function createSource(Request $request)
+    {
+        $cntList = $this->getActiveCountries(true); // true for mapping country name and iso_code
+        $services = ['KYC', 'KYB', 'Verify'];
+
+        return view('admin.source.create', compact('cntList', 'services'));
+    }
+
+    public function insertSource(Request $request)
+    {
+        $validator = $this->validateSourceData($request);
+        if ($validator->fails()) {
+            return redirect()->back()->withErrors($validator)->withInput();
+        }
+
+        $data = $this->extractCountryData($request->cname);
+        $data = array_merge($data, $this->prepareSourceData($request));
+
+        try {
+            $insertId = DB::table('mastersheet')->insertGetId($data);
+
+            if ($insertId) {
+                return Redirect::route('admin.source.index')->with('success', 'Source Created Successfully.');
+            }
+        } catch (\Exception $e) {
+            return Redirect::route('admin.source.create')->with('error', 'Source Not Created.');
+        }
+    }
+
+    public function editSource($ID)
+    {
+        $sourceData = DB::table('mastersheet')->find(Crypt::decryptString($ID));
+        $cntList = $this->getActiveCountries(true);
+        $services = ['KYC', 'KYB', 'Verify'];
+
+        return view('admin.source.edit', compact('sourceData', 'cntList', 'services'));
+    }
+
+    public function updateSource(Request $request)
+    {
+        $validator = $this->validateSourceData($request);
+        if ($validator->fails()) {
+            return redirect()->back()->withErrors($validator)->withInput();
+        }
+
+        $data = $this->extractCountryData($request->cname);
+        $data = array_merge($data, $this->prepareSourceData($request));
+        $data['updated_at'] = Carbon::now();
+
+        try {
+            DB::table('mastersheet')->where('id', $request->id)->update($data);
+            return Redirect::route('admin.source.index')->with('success', 'Source Updated Successfully.');
+        } catch (\Exception $e) {
+            return Redirect::route('admin.source.edit', $request->id)->with('error', 'Source Not Updated.');
+        }
+    }
+
+    public function searchSource(Request $request)
+    {
+        $query = DB::table('mastersheet')->select('id', 'batch_id', 'service', 'countryname', 'source', 'cs', 'supplier', 'status', 'countrycode');
+
+        if ($request->filled('selectService')) {
+            $query->where('service', '=', $request->selectService);
+        }
+
+        if ($request->filled('selectVendor')) {
+            $query->where('supplier', '=', $request->selectVendor);
+        }
+
+        if ($request->filled('selectCountry')) {
+            [$countryCode, $countryName] = explode(',', $request->selectCountry);
+            $query->where('countrycode', '=', $countryCode)->where('countryname', '=', $countryName);
+        }
+
+        $srcMaster = $query->get();
+        $country = $this->getActiveCountries();
+        $service = $this->uniqueFieldFromData($srcMaster, 'service');
+        $supplier = $this->uniqueFieldFromData($srcMaster, 'supplier');
+
+        return view('admin.source.source_master', compact('srcMaster', 'country', 'service', 'supplier'));
+    }
+
+    // Helper Methods
+
+    private function validateSourceData(Request $request)
+    {
+        return Validator::make($request->all(), [
+            'service' => 'required',
+            'cname' => 'required',
+            'source' => 'required|min:1|max:8',
+            'supplier' => 'required|min:4|max:25',
+            'sample' => 'required',
+            'sample_response' => 'required'
+        ], [
+            'service.required' => 'Service is required.',
+            'cname.required' => 'Country name is required.',
+            'source.required' => 'Source is required.',
+            'supplier.required' => 'Supplier is required.',
+            'sample.required' => 'Sample is required.',
+            'sample_response.required' => 'Sample Response is required.'
+        ]);
+    }
+
+    private function getActiveCountries($keyValueMap = false)
+    {
+        $countries = DB::table('country_master')->select('iso_code', 'country_name')->where('activation_status', 1)->get();
+        if ($keyValueMap) {
+            return $countries->pluck('country_name', 'iso_code')->toArray();
+        }
+        return $countries->toArray();
+    }
+
+    private function uniqueFieldFromData($data, $field)
+    {
+        return collect($data)->unique($field)->pluck($field)->toArray();
+    }
+
+    private function extractCountryData($cname)
+    {
+        $cs = $cn = '';
+        if ($cname) {
+            [$cs, $cn] = array_unique(explode(',', $cname));
+        }
+        return ['cs' => $cs, 'countryname' => $cn, 'countrycode' => $cs];
+    }
+
+    private function prepareSourceData(Request $request)
+    {
+        return [
+            'batch_id' => '1',
+            'service' => $request->service,
+            'source' => $request->source,
+            'supplier' => $request->supplier,
+            'status' => $request->status,
+            'sourceofdatainternal' => $request->sourceofdatainternal,
+            'sourceofdata' => $request->sourceofdata,
+            'typeofdata' => $request->typeofdata,
+            'updatedsourceofdata' => $request->updatedsourceofdata,
+            'updatedtypeofdata' => $request->updatedtypeofdata,
+            'databaselanguage' => $request->databaselanguage,
+            'request_id' => $request->request_id,
+            'country_code' => $request->country_code,
+            'first_name' => $request->first_name ?? '-',
+            'last_name' => $request->last_name ?? '-',
+            'middle_name' => $request->middle_name ?? '-',
+            'age' => $request->age ?? '-',
+            'dob' => $request->dob ?? '-',
+            'yob' => $request->yob ?? '-',
+            'gender' => $request->gender ?? '-',
+            'address' => $request->address ?? '-',
+            'address1' => $request->address1 ?? '-',
+            'address2' => $request->address2 ?? '-',
+            'city' => $request->city ?? '-',
+            'state' => $request->state ?? '-',
+            'zip' => $request->zip ?? '-',
+            'id_num' => $request->id_num ?? '-',
+            'id_type' => $request->id_type ?? '-',
+            'id_type_desc' => $request->id_type_desc ?? '-',
+            'phone' => $request->phone ?? '-',
+            'email' => $request->email ?? '-',
+            'marital_status' => $request->marital_status ?? '-',
+            'company_name' => $request->company_name ?? '-',
+            'officer_name' => $request->officer_name ?? '-',
+            'officer_id' => $request->officer_id ?? '-',
+            'age_range' => $request->age_range ?? '-',
+            'id_status' => $request->id_status ?? '-',
+            'sample' => $request->sample,
+            'sample_response' => $request->sample_response,
+            'notes' => $request->notes,
+            'technical_notes' => $request->technical_notes,
+            'sales_notes' => $request->sales_notes,
+            'remarks' => $request->remarks,
+            'created_at' => Carbon::now()->format('Y-m-d H:i:s'),
+        ];
+    }
+
+    // This method was added to handle fetching the source master data
+    private function getSourceMasterData()
+    {
+        return DB::table('mastersheet')
+            ->select('id', 'batch_id', 'service', 'countryname', 'source', 'cs', 'supplier', 'status', 'countrycode')
+            ->where('batch_id', '1')
+            ->get()
+            ->toArray();
+    }
+}
